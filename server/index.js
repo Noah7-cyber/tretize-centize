@@ -16,23 +16,37 @@ import quoteRouter from './routes/quote.js';
 import trackRouter from './routes/track.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';
-// If you have auth router/middleware, import here:
 import { requireAuth, requireRole } from './middleware/auth.js';
 
 const app = express();
-
+app.set('trust proxy', 1);
 
 // ---------- Basic middlewares ----------
-app.use(helmet());
+app.use(helmet({ contentSecurityPolicy: false }));
 
-// CORS configuration
-const corsOptions = {
-  origin: process.env.NODE_ENV === 'production'
-    ? (process.env.CLIENT_URL || false) // Restricted in production
-    : '*', // Allow all in dev
-  optionsSuccessStatus: 200
-};
-app.use(cors(corsOptions));
+// CORS configuration (supports comma-separated CLIENT_URL + same-origin)
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use((req, res, next) => {
+  const corsOptions = {
+    origin(origin, cb) {
+      if (process.env.NODE_ENV !== 'production') return cb(null, true);
+      if (!origin) return cb(null, true);
+      const host = req.headers.host;
+      if (host && (origin === `https://${host}` || origin === `http://${host}`)) {
+        return cb(null, true);
+      }
+      if (allowedOrigins.includes(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: true,
+    optionsSuccessStatus: 200,
+  };
+  cors(corsOptions)(req, res, next);
+});
 
 // Rate Limiting
 const authLimiter = rateLimit({
@@ -55,55 +69,8 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(morgan('dev'));
 
-// ---------- API routes (MOVE THEM UP HERE) ----------
-app.use('/api/quote', apiLimiter, quoteRouter);
-app.use('/api/track', apiLimiter, trackRouter.public);
-app.use('/api/track-secure', apiLimiter, requireAuth, trackRouter.secure);
-app.use('/api/users', apiLimiter, requireAuth, requireRole('it'), usersRouter);
-// Apply strict limiter to auth login, generic to others if needed, but for now we apply generic to base and strict to login specifically if possible.
-// Actually, let's apply strict limiter to /api/auth/login specifically.
-app.use('/api/auth/login', authLimiter);
-app.use('/api/auth', apiLimiter, authRouter);
-
-// ---------- Health check ----------
-app.get('/healthz', (_req, res) => res.status(200).send('ok'));
-
-// ---------- Static (serve your front-end) ----------
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PUBLIC_DIR = path.join(__dirname, '..', 'Public');
-
-app.use(express.static(PUBLIC_DIR));
-
-// ---------- Catch-all (must be LAST) ----------
-app.get('*', (req, res) => {
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
-});
-
-// If you have public auth routes (login/change-password), mount them here:
-// app.use('/api/auth', authRouter);
-
-// ---------- Let front-end handle unknown routes ----------
-
-// ---------- Global Error Handler ----------
-app.use((err, req, res, next) => {
-  console.error('Unhandled Error:', err);
-  res.status(500).json({ ok: false, message: 'Internal Server Error' });
-});
-
-// ---------- Mongoose connect & start ----------
-const PORT = process.env.PORT || 5050;
-const HOST = '0.0.0.0';
-const MONGODB_URI = process.env.MONGODB_URI;
-
-if (!MONGODB_URI) {
-  console.error('❌ MONGODB_URI is missing');
-  process.exit(1);
-}
-
-// Fail fast instead of buffering commands forever
+// ---------- Mongoose cached connection (serverless-safe) ----------
 mongoose.set('bufferCommands', false);
-// Optional: quiet old warnings
 mongoose.set('strictQuery', true);
 
 const mongooseOpts = {
@@ -115,40 +82,123 @@ const mongooseOpts = {
   heartbeatFrequencyMS: 8000,
 };
 
-console.log('⏳ Connecting to MongoDB…');
-mongoose.connect(MONGODB_URI, mongooseOpts)
- .then(async () => {
-  console.log('✅ MongoDB connected');
+let dbPromise = null;
+let adminBootstrapped = false;
 
-  // Bootstrap only once (safe & idempotent)
-  if (process.env.BOOTSTRAP_ADMIN_EMAIL && process.env.BOOTSTRAP_ADMIN_PASS) {
-    const email = process.env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-    const exists = await User.findOne({ email }).lean();
-    if (!exists) {
-      await User.create({
-        email,
-        passwordHash: await bcrypt.hash(process.env.BOOTSTRAP_ADMIN_PASS, 10),
-        role: 'it',
-        active: true,
-        forcePasswordChange: true
-      });
-      console.log('🛠 Bootstrapped default IT user (must change password on first login).');
-    }
+export async function ensureDbConnected() {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`🚀 Server listening on http://${HOST}:${PORT}`);
-  });
-})
-  
-  .catch(err => {
-    console.error('❌ MongoDB connection failed:', err?.message || err);
-    process.exit(1);
-  });
+  const MONGODB_URI = process.env.MONGODB_URI;
+  if (!MONGODB_URI) {
+    throw new Error('MONGODB_URI is missing');
+  }
 
-// Graceful shutdown
-process.on('SIGINT', async () => {
-  console.log('⏬ Shutting down…');
-  await mongoose.connection.close();
-  process.exit(0);
+  if (!dbPromise) {
+    console.log('⏳ Connecting to MongoDB…');
+    dbPromise = mongoose
+      .connect(MONGODB_URI, mongooseOpts)
+      .then(async (conn) => {
+        console.log('✅ MongoDB connected');
+
+        // Bootstrap only once per cold start (safe & idempotent)
+        if (!adminBootstrapped && process.env.BOOTSTRAP_ADMIN_EMAIL && process.env.BOOTSTRAP_ADMIN_PASS) {
+          adminBootstrapped = true;
+          const email = process.env.BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+          const exists = await User.findOne({ email }).lean();
+          if (!exists) {
+            await User.create({
+              email,
+              passwordHash: await bcrypt.hash(process.env.BOOTSTRAP_ADMIN_PASS, 10),
+              role: 'it',
+              active: true,
+              forcePasswordChange: true,
+            });
+            console.log('🛠 Bootstrapped default IT user (must change password on first login).');
+          }
+        }
+
+        return conn;
+      })
+      .catch((err) => {
+        dbPromise = null;
+        throw err;
+      });
+  }
+
+  return dbPromise;
+}
+
+// ---------- Health check (before DB middleware) ----------
+app.get('/healthz', (_req, res) => res.status(200).send('ok'));
+
+// ---------- Ensure DB connection for API routes ----------
+app.use('/api', async (_req, res, next) => {
+  try {
+    await ensureDbConnected();
+    next();
+  } catch (err) {
+    console.error('❌ MongoDB connection failed:', err?.message || err);
+    res.status(503).json({ ok: false, message: 'Database unavailable' });
+  }
 });
+
+// ---------- API routes ----------
+app.use('/api/quote', apiLimiter, quoteRouter);
+app.use('/api/track', apiLimiter, trackRouter.public);
+app.use('/api/track-secure', apiLimiter, requireAuth, trackRouter.secure);
+app.use('/api/users', apiLimiter, requireAuth, requireRole('it'), usersRouter);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth', apiLimiter, authRouter);
+
+// Unmatched API routes -> JSON 404
+app.use('/api', (_req, res) => {
+  res.status(404).json({ ok: false, message: 'Not Found' });
+});
+
+// ---------- Static & SPA fallback (local / Render only; Vercel serves Public/ from CDN) ----------
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, '..', 'Public');
+
+if (!process.env.VERCEL) {
+  app.use(express.static(PUBLIC_DIR));
+
+  // ---------- Catch-all (must be LAST) ----------
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  });
+}
+
+// ---------- Global Error Handler ----------
+app.use((err, _req, res, _next) => {
+  console.error('Unhandled Error:', err);
+  res.status(500).json({ ok: false, message: 'Internal Server Error' });
+});
+
+// ---------- Start standalone server (local / Render only) ----------
+const PORT = process.env.PORT || 5050;
+const HOST = '0.0.0.0';
+
+if (!process.env.VERCEL) {
+  ensureDbConnected()
+    .then(() => {
+      app.listen(PORT, HOST, () => {
+        console.log(`🚀 Server listening on http://${HOST}:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('❌ MongoDB connection failed:', err?.message || err);
+      process.exit(1);
+    });
+
+  // Graceful shutdown
+  process.on('SIGINT', async () => {
+    console.log('⏬ Shutting down…');
+    await mongoose.connection.close();
+    process.exit(0);
+  });
+}
+
+export default app;
