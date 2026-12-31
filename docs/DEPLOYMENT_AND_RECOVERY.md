@@ -97,8 +97,9 @@ All values live in **Vercel Dashboard → `tretize-centize` → Settings → Env
 | `TXT` | `@` | `verification-code-site-App_lark=ElhuEUwXBKEVnDE5GGUB` | `300` | Lark domain verification |
 | `TXT` | `@` | `v=spf1 +include:spf.onlarksuite.com -all` | `60` | Lark SPF |
 | `TXT` | `_dmarc` | `v=DMARC1; p=none; rua=mailto:it2@tretizeroyalelogistics.com` | `1800` | DMARC reporting |
+| `TXT` | `lark2612311414._domainkey` | `v=DKIM1; k=rsa; p=MIIBIjAN...` (2048-bit RSA) | `600` | Lark DKIM signing |
 
-> **Recommended pending DNS record:** Enable **DKIM Authentication (2048-bit)** under **Lark Admin Console → Product Settings → Mail → Security and Anti-spam → DKIM Authentication** and add the generated TXT record to Spaceship DNS.
+*(All 10 DNS records are active and verified on `launch1.spaceship.net`.)*
 
 ---
 
@@ -138,7 +139,7 @@ All values live in **Vercel Dashboard → `tretize-centize` → Settings → Env
 
 ## 7. Remaining Housekeeping Items
 
-- **Render:** Delete the old `tretizeroyalelogistics.com` custom domain entry (and suspend/delete the unused Render service when ready).
+- ~~**Render:** Delete the old `tretizeroyalelogistics.com` custom domain entry~~ *(Done Dec 31, 2026; optionally suspend/delete unused Render service later.)*
+- ~~**Lark Mail DKIM (2048-bit):**~~ *(Done Dec 31, 2026 — `lark2612311414._domainkey` live in Spaceship DNS.)*
 - **MongoDB Atlas:** Rotate the DB password and update `MONGODB_URI` in Vercel → Redeploy.
-- **Lark Mail:** Turn on **DKIM (2048-bit)** and add its TXT record to Spaceship DNS.
 - **Website public contact emails:** Currently using `tretize3ts@gmail.com` across `index.html`, `contact.html`, and `get-a-quote.html`. Once you create a public Lark alias/mailing list like `info@tretizeroyalelogistics.com`, update those 3 files and push to `main`.
