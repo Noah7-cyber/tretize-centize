@@ -12,6 +12,7 @@ import User from './models/User.js';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import quoteRouter from './routes/quote.js';
+import contactRouter from './routes/contact.js';
 // Routers
 import trackRouter from './routes/track.js';
 import authRouter from './routes/auth.js';
@@ -133,7 +134,10 @@ export async function ensureDbConnected() {
 // ---------- Health check (before DB middleware) ----------
 app.get('/healthz', (_req, res) => res.status(200).send('ok'));
 
-// ---------- Ensure DB connection for API routes ----------
+// Contact form route (does not require MongoDB)
+app.use('/api/contact', apiLimiter, contactRouter);
+
+// ---------- Ensure DB connection for remaining API routes ----------
 app.use('/api', async (_req, res, next) => {
   try {
     await ensureDbConnected();
